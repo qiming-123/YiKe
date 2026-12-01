@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace YiKe.Data;
@@ -13,6 +15,8 @@ internal sealed record StudyDictionaryEntry(string Headword, string Reading, str
     internal string Card(string form) => form + (form == Headword ? "" : "  →  " + Headword) + "\n" + Reading + "\n\n" + Meaning + "\n\n" + Example;
 }
 internal sealed record StudyDictionaryData(string Language, StudyDictionaryEntry[] Entries);
+internal enum StudyDownloadPhase { Idle, Downloading, Verifying, Canceled, Failed }
+internal readonly record struct StudyDownloadProgress(StudyDownloadPhase Phase, long Received = 0, long? Total = null, string Error = "");
 
 internal sealed class StudyDictionaryPack
 {
@@ -27,11 +31,51 @@ internal sealed class StudyDictionaryPack
         using var resource = typeof(StudyDictionaryPack).Assembly.GetManifestResourceStream(name)!;
         return JsonSerializer.Deserialize<T>(resource)!;
     }
-    internal Task DownloadOfficial()
+    internal Task DownloadOfficial(Action<StudyDownloadProgress>? progress = null, CancellationToken token = default)
     {
         var source = Sources.Single(s => s.Code == Code);
-        return Download(source.Url, source.Sha256);
+        return Download(source.Url, source.Sha256, progress, token);
     }
+    CancellationTokenSource? downloadCancellation;
+    internal StudyDownloadProgress DownloadProgress { get; private set; }
+    internal event Action? DownloadChanged;
+    void ReportDownload(StudyDownloadProgress progress)
+    {
+        DownloadProgress = progress;
+        DownloadChanged?.Invoke();
+    }
+    internal async Task DownloadWithProgress(Func<Action<StudyDownloadProgress>, CancellationToken, Task> download)
+    {
+        if (downloadCancellation is not null) return;
+        using var cancellation = new CancellationTokenSource();
+        downloadCancellation = cancellation;
+        var result = new StudyDownloadProgress(StudyDownloadPhase.Idle);
+        try
+        {
+            ReportDownload(new(StudyDownloadPhase.Downloading));
+            await download(ReportDownload, cancellation.Token);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        { result = new(StudyDownloadPhase.Canceled); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or HttpRequestException or OperationCanceledException)
+        {
+            string message = ex switch
+            {
+                OperationCanceledException => "下载连接超时。",
+                HttpRequestException => "无法下载词包，请检查网络。",
+                UnauthorizedAccessException => "无法写入词包目录。",
+                InvalidDataException => ex.Message,
+                _ => "无法读取或保存词包。"
+            };
+            result = new(StudyDownloadPhase.Failed, Error: message);
+        }
+        finally
+        {
+            downloadCancellation = null;
+            ReportDownload(result);
+        }
+    }
+    internal void CancelDownload() => downloadCancellation?.Cancel();
     internal event Action? InstallationChanged;
     internal int Count { get; private set; }
     internal bool Installed => Count > 0 || index.Count > 0;
@@ -143,25 +187,48 @@ internal sealed class StudyDictionaryPack
         NeedsReinstall = Count == 0 && File.Exists(DictionaryPath);
         InstallationChanged?.Invoke();
     }
-    internal async Task Download(string address, string? expectedHash = null)
+    internal async Task Download(string address, string? expectedHash = null, Action<StudyDownloadProgress>? progress = null, CancellationToken token = default)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != "https") throw new InvalidDataException("请输入 HTTPS 词包直链。");
         using var client = new HttpClient { MaxResponseContentBufferSize = 8 * 1024 * 1024, Timeout = TimeSpan.FromSeconds(30) };
-        if (!uri.AbsolutePath.EndsWith(".ykdict",StringComparison.OrdinalIgnoreCase)) { Install(await client.GetByteArrayAsync(uri)); return; }
+        if (!uri.AbsolutePath.EndsWith(".ykdict",StringComparison.OrdinalIgnoreCase)) { Install(await client.GetByteArrayAsync(uri,token)); return; }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = DictionaryPath + "." + Guid.NewGuid() + ".download";
         try
         {
-            using var response = await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead);
+            using var response = await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead,token);
             response.EnsureSuccessStatusCode();
-            await using (var output = File.Create(temporary)) await response.Content.CopyToAsync(output);
+            await using (var output = new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,64*1024,useAsync:true))
+            {
+                if (progress is null) await response.Content.CopyToAsync(output,token);
+                else
+                {
+                    await using var input = await response.Content.ReadAsStreamAsync(token);
+                    long? total = response.Content.Headers.ContentLength is > 0 ? response.Content.Headers.ContentLength : null;
+                    long received = 0, lastUpdate = Stopwatch.GetTimestamp();
+                    progress(new(StudyDownloadPhase.Downloading, received, total));
+                    var bytes = new byte[64 * 1024];
+                    int read;
+                    while ((read = await input.ReadAsync(bytes,token)) > 0)
+                    {
+                        await output.WriteAsync(bytes.AsMemory(0,read),token);
+                        received += read;
+                        if (Stopwatch.GetElapsedTime(lastUpdate).TotalMilliseconds < 150) continue;
+                        progress(new(StudyDownloadPhase.Downloading,received,total));
+                        lastUpdate = Stopwatch.GetTimestamp();
+                    }
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            progress?.Invoke(new(StudyDownloadPhase.Verifying));
             if (expectedHash != null)
             {
                 await using var input = File.OpenRead(temporary);
-                var hash = await System.Security.Cryptography.SHA256.HashDataAsync(input);
+                var hash = await System.Security.Cryptography.SHA256.HashDataAsync(input,token);
                 if (!Convert.ToHexString(hash).Equals(expectedHash,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("下载的词典校验失败，请重试。");
             }
+            token.ThrowIfCancellationRequested();
             InstallDictionary(temporary);
         }
         finally { File.Delete(temporary); }

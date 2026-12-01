@@ -122,7 +122,7 @@ public static class UiRegressionChecks
                         foreach (var (code,name) in StudyDictionaryPack.Languages) window.ShowPackInstaller(new StudyDictionaryPack(root,code,name));
                         window.Show(); await Idle();
                         FindButton(window,"跳过 / 完成教程").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                        Walk(window).OfType<Expander>().Single(e => Equals(e.Header,"其他选项")).IsExpanded = true; await Idle();
+                        Walk(window).OfType<Expander>().Single(e => Equals(e.Header,"多语词典")).IsExpanded = true; await Idle();
                         var list = Find<ScrollViewer>(window,"其他语言列表"); Assert(list.ScrollableHeight > 0);
                         list.ScrollToBottom(); await Idle(); Assert(list.VerticalOffset > 0);
                         foreach (var (code,name) in StudyDictionaryPack.Languages)
@@ -814,11 +814,12 @@ public static class UiRegressionChecks
                     {
                         string dir = Path.Combine(root,"json-pack");
                         var pack = new StudyDictionaryPack(dir,"fr","法语");
-                        var status = new TextBlock();
-                        var compact = StudyBook.InstallButton(pack,status,true);
-                        var full = StudyBook.InstallButton(pack,status);
-                        var row = new StackPanel(); row.Children.Add(compact); row.Children.Add(full);
+                        var compactCell = StudyBook.PackInstaller(pack,new CheckBox());
+                        var fullCell = StudyBook.PackInstaller(pack);
+                        var row = new StackPanel(); row.Children.Add(compactCell); row.Children.Add(fullCell);
                         var host = new Window { Content = row }; host.Show(); await Idle();
+                        var compact = Walk(compactCell).OfType<Button>().Single();
+                        var full = Walk(fullCell).OfType<Button>().Single();
                         pack.Install(System.Text.Encoding.UTF8.GetBytes("""{"Language":"fr","Entries":[{"Headword":"pain","Reading":"pɛ̃","Meaning":"面包","Example":"","Forms":[]}]}"""));
                         Assert((string)compact.Content == "已安装" && ((string)full.Content).Contains("已安装"));
                         var reopened = new StudyDictionaryPack(dir,"fr","法语");
@@ -842,11 +843,12 @@ public static class UiRegressionChecks
                         Assert(!japanese.Installed && japanese.NeedsReinstall);
                         var french = packs.Single(p => p.Code == "fr");
                         french.Install(System.Text.Encoding.UTF8.GetBytes("""{"Language":"fr","Entries":[{"Headword":"bonjour","Reading":"bɔ̃ʒuʁ","Meaning":"你好","Example":"","Forms":[]}]}"""));
-                        var status = new TextBlock();
-                        var compact = StudyBook.InstallButton(french,status,true);
-                        var full = StudyBook.InstallButton(french,status);
-                        var row = new StackPanel(); row.Children.Add(compact); row.Children.Add(full);
+                        var compactCell = StudyBook.PackInstaller(french,new CheckBox());
+                        var fullCell = StudyBook.PackInstaller(french);
+                        var row = new StackPanel(); row.Children.Add(compactCell); row.Children.Add(fullCell);
                         var host = new Window { Content = row }; host.Show(); await Idle();
+                        var compact = Walk(compactCell).OfType<Button>().Single();
+                        var full = Walk(fullCell).OfType<Button>().Single();
                         try
                         {
                             Assert(french.Find("bonjour")?.Meaning == "你好");
@@ -855,6 +857,43 @@ public static class UiRegressionChecks
                             Assert(full.IsEnabled && (string)full.Content == "重新安装法语词典");
                             japanese.Install(System.Text.Encoding.UTF8.GetBytes("""{"Language":"ja","Entries":[{"Headword":"学校","Reading":"がっこう","Meaning":"学校","Example":"","Forms":[]}]}"""));
                             Assert(!japanese.NeedsReinstall && japanese.Find("学校")?.Meaning == "学校");
+                        }
+                        finally { host.Close(); }
+                    });
+                    await Check("Study pack progress and cancellation sync across both controls", async () =>
+                    {
+                        var pack = new StudyDictionaryPack(Path.Combine(root,"download-state"),"fr","法语");
+                        pack.Install(System.Text.Encoding.UTF8.GetBytes("""{"Language":"fr","Entries":[{"Headword":"pain","Reading":"pɛ̃","Meaning":"面包","Example":"","Forms":[]}]}"""));
+                        var settingsCell = StudyBook.PackInstaller(pack,new CheckBox());
+                        var studyCell = StudyBook.PackInstaller(pack);
+                        var controls = new StackPanel { Children = { settingsCell,studyCell } };
+                        var host = new Window { Content = controls }; host.Show(); await Idle();
+                        try
+                        {
+                            var actions = Walk(controls).OfType<Button>().ToArray();
+                            var bars = Walk(controls).OfType<ProgressBar>().ToArray();
+                            Assert(actions.Length == 2 && bars.Length == 2);
+                            var download = pack.DownloadWithProgress(async (progress,token) =>
+                            {
+                                progress(new(StudyDownloadPhase.Downloading,18*1024*1024,43*1024*1024));
+                                await Task.Delay(System.Threading.Timeout.Infinite,token);
+                            });
+                            Assert(actions.All(b => Equals(b.Content,"取消") && b.IsEnabled));
+                            Assert(bars.All(b => b.IsVisible && Math.Round(b.Value) == 42));
+                            actions[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            await download;
+                            Assert(pack.DownloadProgress.Phase == StudyDownloadPhase.Canceled && pack.Find("pain")?.Meaning == "面包");
+                            Assert(bars.All(b => b.Visibility == Visibility.Collapsed));
+                            await pack.DownloadWithProgress((progress,_) =>
+                            {
+                                progress(new(StudyDownloadPhase.Downloading,18*1024*1024));
+                                Assert(bars.All(b => b.Visibility == Visibility.Collapsed));
+                                Assert(Walk(controls).OfType<TextBlock>().Count(t => t.Text == "已下载 18 MB") == 2);
+                                progress(new(StudyDownloadPhase.Verifying));
+                                Assert(actions.All(b => Equals(b.Content,"校验中") && !b.IsEnabled));
+                                throw new InvalidDataException("下载的词典校验失败，请重试。");
+                            });
+                            Assert(actions.All(b => Equals(b.Content,"重试") && b.IsEnabled) && pack.Find("pain")?.Meaning == "面包");
                         }
                         finally { host.Close(); }
                     });
