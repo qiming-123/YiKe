@@ -60,7 +60,7 @@ public static class Program
         var app = new YiKeApplication();
         using var stop = new EventWaitHandle(false, EventResetMode.AutoReset, StopEvent);
         using var settings = new EventWaitHandle(false, EventResetMode.AutoReset, SettingsEvent);
-        var stopWait = ThreadPool.RegisterWaitForSingleObject(stop, (_, _) => app.Dispatcher.BeginInvoke(app.Shutdown), null, -1, false);
+        var stopWait = ThreadPool.RegisterWaitForSingleObject(stop, (_, _) => app.Dispatcher.BeginInvoke(app.ShutdownForUpdate), null, -1, false);
         var settingsWait = ThreadPool.RegisterWaitForSingleObject(settings, (_, _) => app.Dispatcher.BeginInvoke(app.OpenSettings), null, -1, false);
         try { return app.Run(); } finally { stopWait.Unregister(null); settingsWait.Unregister(null); mutex.ReleaseMutex(); }
     }
@@ -122,7 +122,8 @@ public sealed class YiKeApplication : Application
         popup.PinChanged += pinned => { pdfCopy?.Clear(); session.SetPinned(pinned); selecting?.Cancel(); };
         coordinator = new(provider, u => Dispatcher.BeginInvoke(() => { if (manual is not null && u.Sequence == coordinator!.Sequence) manual.Update(u); else if (session.AcceptsTranslation(u.Sequence, coordinator!.Sequence) && popup.IsVisible) popup.Update(u); }));
         var menu = new Forms.ContextMenuStrip(); enabledItem = new Forms.ToolStripMenuItem(config.Enabled ? "暂停自动翻译" : "恢复自动翻译"); enabledItem.Click += (_, _) => Toggle(); menu.Items.Add(enabledItem);
-        menu.Items.Add("设置", null, (_, _) => OpenSettings()); menu.Items.Add("手动翻译", null, (_, _) => Paste()); menu.Items.Add(new Forms.ToolStripSeparator()); menu.Items.Add("退出译刻", null, (_, _) => Shutdown());
+        menu.Items.Add("设置", null, (_, _) => OpenSettings()); menu.Items.Add("手动翻译", null, (_, _) => Paste()); menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("退出译刻", null, (_, _) => { settings?.Close(); if (settings is null) Shutdown(); });
         using var iconStream = typeof(Program).Assembly.GetManifestResourceStream("YiKe.icon")!;
         tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(iconStream), Text = "译刻 · 划词即译", Visible = true, ContextMenuStrip = menu }; tray.DoubleClick += (_, _) => OpenSettings();
         try { monitor = new(Dispatcher); monitor.MouseDown += OnMouseDown; monitor.Selected += OnGesture; monitor.Unselected += OnUnselected; }
@@ -344,6 +345,11 @@ public sealed class YiKeApplication : Application
         window.Closed += (_, _) => { coordinator!.Invalidate(); manual = null; };
         if (draft is not null) { window.ShowActivated = false; window.RestoreDraft(draft); }
         window.Show();
+    }
+    internal void ShutdownForUpdate()
+    {
+        if (settings is not null) settings.SkipUnsavedClosePrompt = true;
+        Shutdown();
     }
     void Cleanup(object sender, ExitEventArgs e) { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemPreferenceChanged; Cancel(); pdfCopy?.Dispose(); foregroundTimer?.Stop(); terminalHotkey?.Dispose(); monitor?.Dispose(); coordinator?.Dispose(); reader.Dispose(); provider.Dispose(); selectionIcon?.Close(); popup?.DisposeSpeech(); selecting?.Dispose(); if (tray is not null) { tray.Visible = false; tray.Dispose(); } }
 }

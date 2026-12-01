@@ -29,7 +29,11 @@ public static class UiRegressionChecks
                     try { await action(); Console.WriteLine("PASS " + name); passed++; }
                     catch (DesktopUnavailableException error) { Console.WriteLine("SKIP " + name + " / " + error.Message); skipped++; }
                     catch (Exception error) { Console.WriteLine("FAIL " + name + " / " + error); failed++; }
-                    foreach (Window window in app.Windows.Cast<Window>().ToArray()) window.Close();
+                    foreach (Window window in app.Windows.Cast<Window>().ToArray())
+                    {
+                        if (window is SettingsWindow editor) editor.SkipUnsavedClosePrompt = true;
+                        window.Close();
+                    }
                 }
                 try
                 {
@@ -301,7 +305,7 @@ public static class UiRegressionChecks
                         var engine = Walk(window).OfType<ComboBox>().Single(combo => combo.Items.Count == 2 && Equals(combo.Items[0], "英译中节能引擎"));
                         engine.SelectedIndex = 1; await Idle(); window.TestConnection();
                         Assert(window.StatusText.Contains("1.25 GiB"), "Generic model must retain its memory gate");
-                        window.Close();
+                        window.SkipUnsavedClosePrompt = true; window.Close();
                     });
                     await Check("Prism titlebar maximizes restores minimizes and closes the settings window", async () => {
                         using var fixture=new EditorFixture(root,"prism-window-controls");var window=fixture.Window;window.Show();await Idle();
@@ -501,6 +505,52 @@ public static class UiRegressionChecks
                         Find<ComboBox>(window, "翻译方式").SelectedIndex = 0; window.SaveSettings();
                         Assert(!fixture.Config.Enabled && fixture.Config.TranslationMode == "local" && fixture.Config.OnlineProfiles.Length == 2);
                         Assert(fixture.Credentials.Read(OnlineProfiles.Select(fixture.Config, added)) == "fake-local-retained");
+                    });
+                    await Check("Settings close can continue editing then save changes across API profiles", async () =>
+                    {
+                        using var fixture = new EditorFixture(root,"close-draft-profiles"); var window = fixture.Window;
+                        window.Show(); await Idle();
+                        var profiles = Find<ComboBox>(window,"在线 API 配置");
+                        var model = Find<ComboBox>(window,"模型名称");
+                        Guid first = fixture.Config.ActiveOnlineProfileId;
+                        window.AddOnlineProfile();
+                        Guid second = (Guid)profiles.SelectedValue;
+                        model.Text = "second-model";
+                        window.SaveSettings();
+                        profiles.SelectedValue = first;
+                        model.Text = "first-revised";
+                        profiles.SelectedValue = second;
+                        int prompts = 0;
+                        window.UnsavedClosePrompt = () => ++prompts == 1 ? MessageBoxResult.Cancel : MessageBoxResult.Yes;
+                        window.Close();
+                        Assert(window.IsVisible && fixture.Commits == 1);
+                        window.Close();
+                        Assert(!window.IsVisible && prompts == 2 && fixture.Commits == 2);
+                        Assert(fixture.Config.ActiveOnlineProfileId == second &&
+                            fixture.Config.OnlineProfiles.Single(p => p.Id == first).Model == "first-revised");
+                    });
+                    await Check("Settings close detects reverted edits and keeps the window open when saving fails", async () =>
+                    {
+                        using (var clean = new EditorFixture(root,"close-reverted"))
+                        {
+                            clean.Window.Show(); await Idle();
+                            var model = Find<ComboBox>(clean.Window,"模型名称");
+                            model.Text = "temporary-model"; model.Text = clean.Config.Model;
+                            int prompts = 0;
+                            clean.Window.UnsavedClosePrompt = () => { prompts++; return MessageBoxResult.No; };
+                            clean.Window.Close();
+                            Assert(prompts == 0 && clean.Commits == 0 && !clean.Window.IsVisible);
+                        }
+                        using var dirty = new EditorFixture(root,"close-invalid");
+                        var window = dirty.Window; window.Show(); await Idle();
+                        var field = Find<ComboBox>(window,"模型名称");
+                        field.Text = "";
+                        window.UnsavedClosePrompt = () => MessageBoxResult.Yes;
+                        window.Close();
+                        Assert(window.IsVisible && field.Text == "" && dirty.Commits == 0 && window.StatusText.Contains("模型名称"));
+                        window.UnsavedClosePrompt = () => MessageBoxResult.No;
+                        window.Close();
+                        Assert(!window.IsVisible && dirty.Commits == 0 && dirty.Config.Model == "original-model");
                     });
                     await Check("WPS PDF copy accepts fresh text during UIA reading and expires its intent", async () =>
                     {
@@ -1007,7 +1057,7 @@ public static class UiRegressionChecks
             Config = ConfigurationService.Commit(new AppSettings(), new AppSettings { TranslationMode = "online", Model = "original-model" }, "fake-existing-secret", Store, Credentials);
             Window = new(() => Config, (draft, key) => { Config = ConfigurationService.Commit(Config, draft, key, Store, Credentials); LastCommittedSecret = key; Commits++; }, Store, Credentials, () => "synthetic QA", testProvider: provider ?? new RecordingConnectionProvider(), modelCatalog: catalog ?? new RecordingModelCatalog(), localHardware: () => new(16 * LocalHardware.GiB, 8 * LocalHardware.GiB, 8, true));
         }
-        public void Dispose() { if (Window.IsLoaded) Window.Close(); }
+        public void Dispose() { if (Window.IsLoaded) { Window.SkipUnsavedClosePrompt = true; Window.Close(); } }
     }
 }
 sealed class DesktopUnavailableException(string message) : Exception(message);
