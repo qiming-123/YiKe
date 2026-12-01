@@ -73,18 +73,15 @@ public sealed class SettingsWindow : Window
     readonly Dictionary<string,CheckBox> languageChoices = new();
     internal void ShowPackInstaller(StudyDictionaryPack pack)
     {
-        var message = Ui.Text("", 12, "Muted"); message.TextWrapping = TextWrapping.Wrap;
-        var choice = new CheckBox { Content = pack.Name, Margin = new Thickness(0), MinHeight = 24, FontSize = 12, IsChecked = !get().DisabledStudyLanguages.Contains(pack.Code), VerticalAlignment = VerticalAlignment.Center };
+        var choice = new CheckBox { Content = pack.Name+"词典", Margin = new Thickness(0), MinHeight = 24, FontSize = 12, IsChecked = !get().DisabledStudyLanguages.Contains(pack.Code), VerticalAlignment = VerticalAlignment.Center };
         System.Windows.Automation.AutomationProperties.SetName(choice,"开启"+pack.Name+"研习");
         languageChoices.Add(pack.Code,choice);
         choice.SetBinding(IsEnabledProperty,new System.Windows.Data.Binding("IsChecked") { Source = learnJapanese });
-        var row = new DockPanel { Margin = new Thickness(2,1,12,1) };
-        var install = StudyBook.InstallButton(pack,message,compact:true); DockPanel.SetDock(install,Dock.Right); row.Children.Add(install); row.Children.Add(choice);
-        var cell = new StackPanel(); cell.Children.Add(row); cell.Children.Add(message); if (languageChoices.Count % 2 == 1) otherOptions.Children.Add(new UniformGrid { Columns = 2 });
+        var cell = CyberPrism.Card(StudyBook.PackInstaller(pack,choice),5);
+        cell.Margin = new Thickness(2,2,6,2);
+        cell.VerticalAlignment = VerticalAlignment.Top;
+        if (languageChoices.Count % 2 == 1) otherOptions.Children.Add(new UniformGrid { Columns = 2 });
         ((UniformGrid)otherOptions.Children[otherOptions.Children.Count-1]).Children.Add(cell);
-        var messageStyle = new Style(typeof(TextBlock));
-        var empty = new Trigger { Property = TextBlock.TextProperty, Value = "" }; empty.Setters.Add(new Setter(VisibilityProperty,Visibility.Collapsed));
-        messageStyle.Triggers.Add(empty); message.Style = messageStyle;
     }
     public event Action? ManualRequested, StudyRequested, GuideDismissed;
     public SettingsWindow(Func<AppSettings> get, Action<AppSettings, string?> commit, SettingsStore store,
@@ -366,11 +363,11 @@ public sealed class SettingsWindow : Window
         localCard = CyberPrism.Card(localInfo); localCard.Margin = new Thickness(0, 0, 0, 20); pages.Children.Add(localCard);
         Field("目标语言", target, "默认简体中文，自动识别原文语言；可选择其他语言，或直接输入语言名称。"); pages.Children.Add(stream);
         pages.Children.Add(learnEnglish);
-        var list = new ScrollViewer { Content = otherOptions, MaxHeight = 54, CanContentScroll = true, ClipToBounds = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        var list = new ScrollViewer { Content = otherOptions, MaxHeight = 116, CanContentScroll = true, ClipToBounds = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, PanningMode = PanningMode.VerticalOnly };
         System.Windows.Automation.AutomationProperties.SetName(list,"其他语言列表");
         var multiStudy = new StackPanel(); multiStudy.Children.Add(learnJapanese); multiStudy.Children.Add(list);
-        pages.Children.Add(new Expander { Header = "其他选项", Content = multiStudy, Margin = new Thickness(0,8,0,8) });
+        pages.Children.Add(new Expander { Header = "多语词典", Content = multiStudy, Margin = new Thickness(0,8,0,8) });
         programming.Margin = new Thickness(0, 12, 0, 5); pages.Children.Add(programming);
         System.Windows.Automation.AutomationProperties.SetName(programming, "计算机用法解释");
         supplement.Margin = new Thickness(0, 8, 0, 5); pages.Children.Add(supplement);

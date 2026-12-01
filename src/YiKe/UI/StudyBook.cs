@@ -71,7 +71,7 @@ internal sealed class StudyBook : Window
         };
         Closed += (_,_) => card.DisposeSpeech();
         var lookup = new WrapPanel(); japaneseTools.Children.Add(lookup);
-        var installers = new StackPanel(); foreach(var item in packs) installers.Children.Add(InstallButton(item,status));
+        var installers = new StackPanel(); foreach(var item in packs) installers.Children.Add(PackInstaller(item));
         language.SelectionChanged += (_,_) => { for(int i=0;i<packs.Length;i++) installers.Children[i].Visibility = i+1==language.SelectedIndex ? Visibility.Visible : Visibility.Collapsed; };
         lookup.Children.Add(installers);        lookup.Children.Add(Ui.Button("从文件安装", () => Run(() =>
         {
@@ -120,39 +120,79 @@ internal sealed class StudyBook : Window
         words.SelectionChanged += (_,_) => definition.Text = words.SelectedItem is string word ? word + "\n\n先回想词义，再点「显示释义」。" : "";
         Content = root; Run(Reload);
     }
-    internal static Button InstallButton(StudyDictionaryPack pack, TextBlock status,bool compact = false)
+    internal static StackPanel PackInstaller(StudyDictionaryPack pack, CheckBox? choice = null)
     {
-        string Label() => compact ? (pack.NeedsReinstall ? "重装" : pack.Installed ? "已安装" : "下载") : pack.InstallLabel;
-        var starter = new Button { Content = Label() };
+        bool compact = choice is not null;
+        var starter = new Button();
         if (compact)
         {
-            starter.SetResourceReference(StyleProperty,"GlyphAction"); starter.Width = 46; starter.Height = 24; starter.FontSize = 12; starter.SetResourceReference(Control.ForegroundProperty,"Accent");
-            starter.ToolTip = pack.Name+"词典"; System.Windows.Automation.AutomationProperties.SetName(starter,"安装"+pack.Name+"词典");
+            starter.SetResourceReference(StyleProperty,"GlyphAction");
+            starter.MinWidth = 50; starter.Height = 24; starter.FontSize = 12;
         }
-        starter.IsEnabled = pack.Count == 0;
+        var row = new DockPanel { LastChildFill = compact };
+        DockPanel.SetDock(starter,Dock.Right);
+        row.Children.Add(starter);
+        if (choice is not null) row.Children.Add(choice);
+        var progress = new ProgressBar { Height = 4, Maximum = 100, Focusable = false, Margin = new Thickness(0,4,0,3) };
+        progress.SetResourceReference(Control.BackgroundProperty,"Line");
+        progress.SetResourceReference(Control.ForegroundProperty,"Accent");
+        System.Windows.Automation.AutomationProperties.SetName(progress,pack.Name+"词典下载进度");
+        var track = new FrameworkElementFactory(typeof(Grid)) { Name = "PART_Track" };
+        track.SetBinding(Panel.BackgroundProperty,new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var fill = new FrameworkElementFactory(typeof(Border)) { Name = "PART_Indicator" };
+        fill.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);
+        fill.SetBinding(Border.BackgroundProperty,new System.Windows.Data.Binding("Foreground") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        track.AppendChild(fill);
+        progress.Template = new ControlTemplate(typeof(ProgressBar)) { VisualTree = track };
+        var status = Ui.Text("",12,"Muted");
+        status.TextWrapping = TextWrapping.Wrap;
+        var details = new StackPanel { Margin = compact ? new Thickness(18,0,0,0) : new Thickness(0) };
+        details.Children.Add(progress); details.Children.Add(status);
+        var cell = new StackPanel(); cell.Children.Add(row); cell.Children.Add(details);
         starter.Click += async (_,_) =>
         {
-            starter.IsEnabled = false;
-            try
-            {
-                status.Text = "正在下载并校验"+pack.Name+"词典…";
-                await pack.DownloadOfficial();
-                starter.Content = Label(); status.Text = "词典已安装。研习开关请点击「保存设置」生效。";
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or System.Net.Http.HttpRequestException or OperationCanceledException)
-            { status.Text = "安装失败：" + ex.Message; }
-            finally { starter.IsEnabled = pack.Count == 0; }
+            if (pack.DownloadProgress.Phase == StudyDownloadPhase.Downloading) pack.CancelDownload();
+            else await pack.DownloadWithProgress(pack.DownloadOfficial);
         };
         void Refresh()
         {
-            starter.Content = Label(); starter.IsEnabled = pack.Count == 0;
-            starter.ToolTip = pack.NeedsReinstall ? "词包读取失败，点击重新安装"+pack.Name+"词典。"
+            var download = pack.DownloadProgress;
+            string label = download.Phase switch
+            {
+                StudyDownloadPhase.Downloading => "取消",
+                StudyDownloadPhase.Verifying => "校验中",
+                StudyDownloadPhase.Failed => "重试",
+                _ => compact ? (pack.NeedsReinstall ? "重装" : pack.Count > 0 ? "✓ 已安装" : pack.Installed ? "已安装" : "下载") : pack.InstallLabel
+            };
+            starter.Content = label;
+            starter.IsEnabled = download.Phase == StudyDownloadPhase.Downloading || download.Phase != StudyDownloadPhase.Verifying && pack.Count == 0;
+            if (compact) starter.SetResourceReference(Control.ForegroundProperty,pack.Count > 0 ? "Good" : "Accent");
+            System.Windows.Automation.AutomationProperties.SetName(starter,compact || download.Phase != StudyDownloadPhase.Idle ? pack.Name+"词典 · "+label : label);
+            starter.ToolTip = download.Phase == StudyDownloadPhase.Downloading ? "取消下载"+pack.Name+"词典。"
+                : pack.NeedsReinstall ? "词包读取失败，点击重新安装"+pack.Name+"词典。"
                 : pack.Installed && pack.Count == 0 ? "已安装自选词包，点击下载完整"+pack.Name+"词典。"
                 : compact ? pack.Name+"词典" : null;
+            bool measured = download.Phase == StudyDownloadPhase.Downloading && download.Total is > 0;
+            progress.Visibility = measured ? Visibility.Visible : Visibility.Collapsed;
+            if (measured) progress.Value = Math.Clamp(100d * download.Received / download.Total!.Value,0,100);
+            static string Size(long bytes) => $"{bytes / (1024d * 1024d):0.#} MB";
+            status.Text = download.Phase switch
+            {
+                StudyDownloadPhase.Downloading when measured => $"{progress.Value:0}% · {Size(download.Received)} / {Size(download.Total!.Value)}",
+                StudyDownloadPhase.Downloading when download.Received > 0 => "已下载 "+Size(download.Received),
+                StudyDownloadPhase.Downloading => "正在连接…",
+                StudyDownloadPhase.Verifying => "正在校验词包…",
+                StudyDownloadPhase.Canceled => "已取消下载。",
+                StudyDownloadPhase.Failed => download.Error,
+                _ => ""
+            };
+            status.SetResourceReference(TextBlock.ForegroundProperty,download.Phase == StudyDownloadPhase.Failed ? "Error" : "Muted");
+            details.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        starter.Loaded += (_,_) => { Refresh(); pack.InstallationChanged += Refresh; };
-        starter.Unloaded += (_,_) => pack.InstallationChanged -= Refresh;
-        return starter;
+        cell.Loaded += (_,_) => { Refresh(); pack.InstallationChanged += Refresh; pack.DownloadChanged += Refresh; };
+        cell.Unloaded += (_,_) => { pack.InstallationChanged -= Refresh; pack.DownloadChanged -= Refresh; };
+        Refresh();
+        return cell;
     }
     void Reload()
     {
