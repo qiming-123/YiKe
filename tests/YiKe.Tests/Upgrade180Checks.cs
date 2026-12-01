@@ -38,11 +38,35 @@ internal static class Upgrade180Checks
     }
     internal static async Task<int> Nmt(string root)
     {
-        using var provider=new NmtTranslationProvider(root); var s=new AppSettings { LocalEngine="nmt" };
-        var r=new TranslationRequest(1,"Do not close this window until the download has finished.","auto","简体中文",s.ConfigId,s.ServiceId,"");
-        var answer=new StringBuilder(); await foreach(var part in provider.TranslateAsync(r,s,"",default)) answer.Append(part);
-        if(!answer.ToString().Contains("之前") || !answer.ToString().Contains("不要")) throw new Exception("Negation translation failed: "+answer);
-        Console.WriteLine(answer); return 0;
+        var cases = new (string Name, string Source, string[] Required, string? Forbidden)[]
+        {
+            ("否定", "Do not close this window until the download has finished.",
+                ["(?:不要|请勿|别|不得|不能|不应).{0,5}(?:关闭|关掉)", "窗口", "下载.{0,8}(?:完成|结束)", "前|直到|直至"], null),
+            ("仅当条件成立", "Restart the service only if the configuration is valid.",
+                ["(?:重新启动|重启).{0,8}服务|服务.{0,8}(?:重新启动|重启)", "配置.{0,6}(?:有效|正确|合规)", "只有|只在|只当|仅在|仅当|才"], "无效|不正确|不合规|不要|不得"),
+            ("技术术语", "The server returned an HTTP 404 error.",
+                ["服务器|伺服器", "HTTP", "404", "错误|故障"], null),
+            ("bank 金融义", "She deposited money at the bank.",
+                ["银行", "存.{0,6}(?:钱|款|金)|(?:钱|款|金).{0,6}存"], "河岸|河边"),
+            ("bank 河岸义", "They sat on the bank of the river.",
+                ["河.{0,5}(?:岸|边|畔|旁)|岸边|河堤", "坐"], "银行"),
+        };
+        using var provider = new NmtTranslationProvider(root);
+        var settings = new AppSettings { LocalEngine = "nmt" };
+        int failed = 0;
+        foreach (var (name,source,required,forbidden) in cases)
+        {
+            var request = new TranslationRequest(1,source,"auto","简体中文",settings.ConfigId,settings.ServiceId,"");
+            var answer = new StringBuilder();
+            await foreach (var part in provider.TranslateAsync(request,settings,"",default)) answer.Append(part);
+            string text = string.Concat(answer.ToString().Where(c => !char.IsWhiteSpace(c)));
+            bool Matches(string pattern) => System.Text.RegularExpressions.Regex.IsMatch(text,pattern,System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            bool passed = required.All(Matches) && (forbidden is null || !Matches(forbidden));
+            if (!passed) failed++;
+            Console.WriteLine($"{(passed ? "PASS" : "FAIL")} {name} · {answer}");
+        }
+        Console.WriteLine($"NMT RESULT {cases.Length-failed} passed, {failed} failed");
+        return failed == 0 ? 0 : 1;
     }
     internal static async Task<int> Memory(string directory, string output)
     {

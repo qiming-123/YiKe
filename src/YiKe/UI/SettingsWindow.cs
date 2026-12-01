@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -31,6 +32,9 @@ public sealed class SettingsWindow : Window
     readonly ComboBox profileChoice = new() { DisplayMemberPath = nameof(OnlineProfile.Name), SelectedValuePath = nameof(OnlineProfile.Id) };
     readonly TextBox profileName = new() { MaxLength = 60 };
     AppSettings onlineDraft = new();
+    AppSettings savedOnlineDraft = new();
+    object?[] savedFields = [];
+    object?[] loadedProfileFields = [];
     readonly Dictionary<Guid, string> pendingKeys = new();
     readonly ComboBox model = new() { IsEditable = true, IsTextSearchEnabled = false, StaysOpenOnEdit = true },
         target = new() { IsEditable = true, IsTextSearchEnabled = false, StaysOpenOnEdit = true };
@@ -216,6 +220,7 @@ public sealed class SettingsWindow : Window
         learnEnglish.Click += (_,_) => { if (learnEnglish.IsChecked == true) FeatureHelp(learnEnglish,1,"选中英语单词或词组查看本地释义，点星标加入单词收藏本。"); };
         programming.Click += (_,_) => { if (programming.IsChecked == true) FeatureHelp(programming,2,"计算机释义会在译文下方补充术语作用、用法和示例。"); };
         Loaded += (_, _) => ScheduleModels();
+        Closing += ConfirmClose;
         Closed += (_, _) => { closed = true; CancelModels(); connectionTests.Dispose(); if (ownsTestProvider) (this.testProvider as IDisposable)?.Dispose(); (this.modelCatalog as IDisposable)?.Dispose(); key.Clear(); pendingKeys.Clear(); Theme.Apply(get().Theme); };
         feedback.Text = (IsLocal ? null : credentialNotice) ?? store.Notice ?? "";
     }
@@ -263,6 +268,7 @@ public sealed class SettingsWindow : Window
         finally { loading = false; }
         LoadOnlineProfile();
         ApplyMode();
+        RememberSavedFields();
         RefreshDiagnostics();
         if (IsLoaded) ScheduleModels();
     }
@@ -293,6 +299,7 @@ public sealed class SettingsWindow : Window
             bool pending = pendingKeys.TryGetValue(active.Id, out var value);
             replaceKey = pending || !hasKey; key.Password = pending ? value! : ""; key.IsEnabled = replaceKey;
             keyState.Text = pending ? "此配置的新密钥待保存" : credentialNotice ?? (hasKey ? "此配置密钥已加密保存 · 未编辑即保留" : "此配置尚未保存密钥，请填写 API Key");
+            loadedProfileFields = ProfileFields();
         }
         finally { loading = false; }
         if (IsLoaded) ScheduleModels();
@@ -597,6 +604,43 @@ public sealed class SettingsWindow : Window
         }
     }
     internal string ModelStatusText => modelState.Text;
+    object?[] ProfileFields() => [profileName.Text,preset.SelectedItem,url.Text,model.Text,first.Text,total.Text,role.SelectedItem];
+    object?[] EditorFields() =>
+    [
+        mode.SelectedIndex, localEngine.SelectedIndex, ..ProfileFields(), target.Text, exclusions.Text,
+        theme.SelectedIndex, font.SelectedItem, stream.IsChecked, startup.IsChecked, copiedPdf.IsChecked,
+        programming.IsChecked, supplement.IsChecked, learnJapanese.IsChecked, learnEnglish.IsChecked,
+        iconMode.IsChecked, cleanPdf.IsChecked
+    ];
+
+    void RememberSavedFields()
+    {
+        savedFields = EditorFields();
+        savedOnlineDraft = onlineDraft;
+    }
+    internal Func<MessageBoxResult>? UnsavedClosePrompt { get; set; }
+    internal bool SkipUnsavedClosePrompt { get; set; }
+    void ConfirmClose(object? sender, CancelEventArgs e)
+    {
+        if (SkipUnsavedClosePrompt || Dispatcher.HasShutdownStarted) return;
+        bool dirty = key.Password.Length > 0 || pendingKeys.Count > 0 ||
+            onlineDraft.ActiveOnlineProfileId != savedOnlineDraft.ActiveOnlineProfileId ||
+            !onlineDraft.OnlineProfiles.SequenceEqual(savedOnlineDraft.OnlineProfiles) ||
+            !EditorFields().SequenceEqual(savedFields) ||
+            languageChoices.Any(pair => (pair.Value.IsChecked != true) != savedOnlineDraft.DisabledStudyLanguages.Contains(pair.Key));
+        if (!dirty) return;
+
+        var choice = UnsavedClosePrompt?.Invoke() ?? MessageBox.Show(this,
+            "设置尚未保存。\n\n是：保存并关闭\n否：放弃更改\n取消：继续编辑",
+            "关闭设置", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        e.Cancel = choice switch
+        {
+            MessageBoxResult.Yes => !TrySaveSettings(),
+            MessageBoxResult.No => false,
+            _ => true
+        };
+    }
+
     string ThemeChoice() => theme.SelectedIndex == 1 ? "light" : "dark";
     AppSettings Draft() => (onlineDraft with
     {
@@ -620,29 +664,43 @@ public sealed class SettingsWindow : Window
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or CryptographicException or FormatException or OverflowException or SecurityException)
         { feedback.Text = ex is FormatException or OverflowException ? "请检查超时秒数等数字设置。" : ex.Message; }
     }
-    internal void SaveSettings() => Guard(() =>
+    internal void SaveSettings() => TrySaveSettings();
+    bool TrySaveSettings()
     {
-        var draft = Draft(); bool startWithWindows = startup.IsChecked == true;
-        if (IsLocal && localEngine.SelectedIndex != 0 && LocalHardware.Evaluate(localHardware()) is { Permanent: true } unsupported) throw new ArgumentException(unsupported.Error);
-        string? newKey = !IsLocal && replaceKey && key.Password.Length > 0 ? CredentialStore.ValidateSecret(key.Password) : null;
-        if (!IsLocal) { CaptureOnlineDraft(); draft = OnlineProfiles.Capture(draft, profileName.Text); }
-        var otherKeys = pendingKeys.Where(p => IsLocal || p.Key != draft.ActiveOnlineProfileId).ToDictionary(p => p.Key, p => p.Value);
-        draft = ConfigurationService.StageProfileKeys(draft, otherKeys, credentials);
-        var before = OnlineProfiles.Upgrade(get());
-        commit(draft, newKey);
-        bool cleanupFailed = false;
-        foreach (var removed in before.OnlineProfiles.Where(p => !draft.OnlineProfiles.Any(current => current.Id == p.Id)))
+        bool saved = false;
+        Guard(() =>
         {
-            try { credentials.Delete(removed.Apply(before)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { cleanupFailed = true; }
-        }
-        ReloadFromSaved();
-        try { if (startWithWindows != StartupRegistration.Enabled) StartupRegistration.Set(startWithWindows); startup.IsChecked = StartupRegistration.Enabled; }
-        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
-        { feedback.Text = "翻译设置已保存，但开机启动设置失败；请检查当前用户的注册表权限。"; return; }
-        feedback.Text = IsLocal ? store.Notice ?? "已保存，使用本地离线翻译；无需 API Key。" : credentialNotice ?? store.Notice ?? (hasKey ? "已保存，下次启动自动使用。" : "设置已保存；请填写 API Key 后开始翻译。");
-        if (cleanupFailed) feedback.Text += " 部分已删除配置的旧密钥文件未能清理；配置删除已生效。";
-    });
+            bool startWithWindows = startup.IsChecked == true;
+            if (IsLocal && localEngine.SelectedIndex != 0 && LocalHardware.Evaluate(localHardware()) is { Permanent: true } unsupported) throw new ArgumentException(unsupported.Error);
+            if (!IsLocal || !ProfileFields().SequenceEqual(loadedProfileFields) ||
+                replaceKey && (key.Password.Length > 0 || pendingKeys.ContainsKey(onlineDraft.ActiveOnlineProfileId)))
+                CaptureOnlineDraft();
+            var draft = Draft();
+            string? newKey = IsLocal ? null : pendingKeys.GetValueOrDefault(draft.ActiveOnlineProfileId);
+            var otherKeys = pendingKeys.Where(p => IsLocal || p.Key != draft.ActiveOnlineProfileId).ToDictionary(p => p.Key, p => p.Value);
+            draft = ConfigurationService.StageProfileKeys(draft, otherKeys, credentials);
+            var before = OnlineProfiles.Upgrade(get());
+            commit(draft, newKey);
+            bool cleanupFailed = false;
+            foreach (var removed in before.OnlineProfiles.Where(p => !draft.OnlineProfiles.Any(current => current.Id == p.Id)))
+            {
+                try { credentials.Delete(removed.Apply(before)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { cleanupFailed = true; }
+            }
+            ReloadFromSaved();
+            try { if (startWithWindows != StartupRegistration.Enabled) StartupRegistration.Set(startWithWindows); startup.IsChecked = StartupRegistration.Enabled; }
+            catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+            {
+                startup.IsChecked = startWithWindows;
+                feedback.Text = "翻译设置已保存，但开机启动设置失败；请检查当前用户的注册表权限。"; return;
+            }
+            RememberSavedFields();
+            feedback.Text = IsLocal ? store.Notice ?? "已保存，使用本地离线翻译；无需 API Key。" : credentialNotice ?? store.Notice ?? (hasKey ? "已保存，下次启动自动使用。" : "设置已保存；请填写 API Key 后开始翻译。");
+            if (cleanupFailed) feedback.Text += " 部分已删除配置的旧密钥文件未能清理；配置删除已生效。";
+            saved = true;
+        });
+        return saved;
+    }
     void DraftChanged()
     {
         if (loading || closed) return;
