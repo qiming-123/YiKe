@@ -7,7 +7,7 @@ using YiKe.Core;
 
 namespace YiKe.Selection;
 
-// Attach to the existing Writer instance only. Never create an application, move
+// Attach to the existing Writer or Word instance only. Never create an application, move
 // its selection, read Document.Content, change settings or use the clipboard.
 internal static class WpsSelectionAdapter
 {
@@ -46,7 +46,8 @@ internal static class WpsSelectionAdapter
         try
         {
             using var process = Process.GetProcessById(gesture.ProcessId);
-            if (!IsWriter(process.ProcessName)) return null;
+            bool microsoftWord = process.ProcessName.Equals("winword", StringComparison.OrdinalIgnoreCase);
+            if (!microsoftWord && !IsWriter(process.ProcessName)) return null;
             if (!CurrentSource(gesture)) return new(ReadStatus.TargetGone);
             foreach (var point in new[] { new Native.Point { X = gesture.StartX, Y = gesture.StartY }, new Native.Point { X = gesture.X, Y = gesture.Y } })
             {
@@ -56,7 +57,7 @@ internal static class WpsSelectionAdapter
                 // against the selected range's screen bounds before reading any text.
                 if (Native.GetAncestor(hit, 2).ToInt64() != gesture.Window && Native.GetAncestor(hit, 3).ToInt64() != gesture.Window) return new(ReadStatus.NoSelection);
             }
-            Guid clsid = new("000209FF-0000-4b30-A977-D214852036FF");
+            Guid clsid = microsoftWord ? new("000209FF-0000-0000-C000-000000000046") : new("000209FF-0000-4b30-A977-D214852036FF");
             if (GetActiveObject(ref clsid, IntPtr.Zero, out object app) < 0 || app is null) return null;
             owned.Add(app);
             object window = ((dynamic)app).ActiveWindow; owned.Add(window);

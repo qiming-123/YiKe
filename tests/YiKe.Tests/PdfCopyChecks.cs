@@ -21,6 +21,9 @@ static class PdfCopyChecks
             Assert(!PdfCopyPolicy.IsWpsPdf("chrome", "sample.pdf - WPS Office"));
             Assert(PdfCopyPolicy.IsSupportedPdf("msedge", "remark.pdf - Microsoft Edge"));
             Assert(PdfCopyPolicy.IsSupportedPdf("msedge", "remark.pdf - 个人 - Microsoft\u200b Edge"));
+            Assert(PdfCopyPolicy.IsSupportedPdf("chrome", "remark.pdf - 个人 - Google Chrome"));
+            Assert(!PdfCopyPolicy.IsSupportedPdf("chrome", "remark.pdf - Microsoft Edge"));
+            Assert(!PdfCopyPolicy.IsSupportedPdf("chrome", "首页 - Google Chrome"));
             Assert(!PdfCopyPolicy.IsSupportedPdf("msedge", "首页 - Microsoft Edge"));
             Assert(!PdfCopyPolicy.IsWpsPdf("explorer", "sample.pdf")); return Task.CompletedTask;
         });
@@ -45,6 +48,9 @@ static class PdfCopyChecks
             Assert(!PdfCopyPolicy.RendererOwner("wpspdf", root, owner, false, true));
             Assert(!PdfCopyPolicy.RendererOwner("wpspdf", root, owner, true, false));
             Assert(!PdfCopyPolicy.RendererOwner("chrome", root, owner, true, true));
+            const string chrome = @"C:\Browser\chrome.exe";
+            Assert(PdfCopyPolicy.RendererOwner("chrome", chrome, chrome, true, true));
+            Assert(!PdfCopyPolicy.RendererOwner("chrome", chrome, chrome, false, true));
             Assert(!PdfCopyPolicy.RendererOwner("wpspdf", root, @"C:\Other\wpspdf.exe", true, true));
             Assert(!PdfCopyPolicy.RendererOwner("wpspdf", root, null, true, true));
             Assert(!PdfCopyPolicy.RendererOwner("wpspdf", "wps.exe", "wpspdf.exe", true, true));
