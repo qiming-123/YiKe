@@ -171,6 +171,35 @@ public static class UiRegressionChecks
                         var popup = new PopupWindow { Packs = new[] { pack } }; popup.Begin("食べた",new AppSettings(),300,250,0); await Idle();
                         Assert(FindButton(popup,"收藏单词").IsVisible); popup.Dismiss(); popup.Close();
                     });
+                    await Check("Result clicks use the shared multilingual dictionary spans", async () =>
+                    {
+                        string folder = Path.Combine(root,"result-terms");
+                        var packs = StudyDictionaryPack.Languages.Select(l => new StudyDictionaryPack(folder,l.Code,l.Name)).ToArray();
+                        foreach (var pack in packs)
+                            pack.Install(File.ReadAllBytes(Path.Combine(Environment.CurrentDirectory,"study-packs",pack.Code+"-starter.json")));
+                        foreach (var (code, sentence, at, expected) in new[]
+                        {
+                            ("ja","昨日食べた。",3,"食べた"), ("ko","책을 읽어요.",4,"읽어요"),
+                            ("fr","Je lis.",4,"lis"), ("de","Er liest.",4,"liest"), ("es","Yo leo.",4,"leo")
+                        })
+                        {
+                            var pack = packs.Single(p => p.Code == code);
+                            var match = ResultTerms.Matches(sentence,pack.Name).Single(m => m.Index <= at && at < m.Index + m.Length);
+                            var (start,length) = ResultTerms.Resolve(sentence,match,packs);
+                            var term = sentence.Substring(start,length);
+                            Assert(term == expected && pack.Find(term) is not null);
+                        }
+                        var popup = new PopupWindow { Packs = packs };
+                        popup.Begin("I read.",new AppSettings { LearnJapanese = true, TargetLanguage = "韩语" },300,250,0);
+                        try
+                        {
+                            popup.Update(new(1,"책을 읽어요.",true)); await Idle();
+                            var link = Walk(popup).OfType<TextBlock>().SelectMany(t => t.Inlines.OfType<System.Windows.Documents.Hyperlink>()).Single(h => h.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "읽어요"));
+                            link.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+                            Assert(FindButton(popup,"收藏单词").IsVisible);
+                        }
+                        finally { popup.Close(); }
+                    });
                     await Check("Study words persist across data relocation and manual direction reaches the form", async () =>
                     {
                         var store = new SettingsStore(userDirectory: Path.Combine(root, "study-default"));

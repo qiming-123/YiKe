@@ -21,26 +21,21 @@ internal static class LegacyTextReader
     {
         int count = provider.Count;
         if (count is < 0 or > 1) return new(ReadStatus.Unsupported);
-        var parts = new List<string>();
-        for (int index = 0; index < count; index++)
-        {
-            if (!provider.Range(index, out int start, out int end) || start < 0 || end < start) return new(ReadStatus.Unsupported);
-            if (start == end) continue;
-            if ((long)end - start > 8000) return new(ReadStatus.TooLong);
-            if (!provider.Bounds(start, out int x1, out int y1, out int w1, out int h1) ||
-                !provider.Bounds(end - 1, out int x2, out int y2, out int w2, out int h2) || w1 <= 0 || w2 <= 0 || h1 <= 0 || h2 <= 0) continue;
-            long left = Math.Min(x1, x2) - 6L, top = Math.Min(y1, y2) - 6L;
-            long right = Math.Max((long)x1 + w1, (long)x2 + w2) + 6, bottom = Math.Max((long)y1 + h1, (long)y2 + h2) + 6;
-            bool Contains(int x, int y) => x >= left && x <= right && y >= top && y <= bottom;
-            // Requiring both endpoints avoids accepting one paragraph of a multi-paragraph selection.
-            if (!Contains(gesture.StartX, gesture.StartY) || !Contains(gesture.X, gesture.Y)) continue;
-            string text = provider.Text(start, end);
-            if (text.Length != end - start) return new(ReadStatus.Unsupported);
-            if (text.Contains('\uFFFC')) return new(ReadStatus.Unsupported); // Embedded objects are not complete text.
-            if (!string.IsNullOrWhiteSpace(text)) parts.Add(text);
-        }
-        string value = string.Join("\n", parts);
-        return string.IsNullOrWhiteSpace(value) ? new(ReadStatus.NoSelection) : TextLimit.Allowed(value) ? new(ReadStatus.Success, value) : new(ReadStatus.TooLong);
+        if (count == 0) return new(ReadStatus.NoSelection);
+        if (!provider.Range(0, out int start, out int end) || start < 0 || end < start) return new(ReadStatus.Unsupported);
+        if (start == end) return new(ReadStatus.NoSelection);
+        if ((long)end - start > 8000) return new(ReadStatus.TooLong);
+        if (!provider.Bounds(start, out int x1, out int y1, out int w1, out int h1) ||
+            !provider.Bounds(end - 1, out int x2, out int y2, out int w2, out int h2) || w1 <= 0 || w2 <= 0 || h1 <= 0 || h2 <= 0)
+            return new(ReadStatus.NoSelection);
+        long left = Math.Min(x1, x2) - 6L, top = Math.Min(y1, y2) - 6L;
+        long right = Math.Max((long)x1 + w1, (long)x2 + w2) + 6, bottom = Math.Max((long)y1 + h1, (long)y2 + h2) + 6;
+        bool Contains(int x, int y) => x >= left && x <= right && y >= top && y <= bottom;
+        // Both endpoints prevent a paragraph's partial selection from winning.
+        if (!Contains(gesture.StartX, gesture.StartY) || !Contains(gesture.X, gesture.Y)) return new(ReadStatus.NoSelection);
+        string text = provider.Text(start, end);
+        if (text.Length != end - start || text.Contains('\uFFFC')) return new(ReadStatus.Unsupported);
+        return string.IsNullOrWhiteSpace(text) ? new(ReadStatus.NoSelection) : TextLimit.Allowed(text) ? new(ReadStatus.Success, text) : new(ReadStatus.TooLong);
     }
     internal static SelectionReadResult? TryRead(Gesture gesture)
     {
@@ -68,7 +63,8 @@ internal static class LegacyTextReader
                         {
                             owned.Add(result);
                             var selected = ReadSelected(new ComText(text), gesture);
-                            if (selected.Status is ReadStatus.Success or ReadStatus.TooLong) best = selected;
+                            if (selected.Status is ReadStatus.Success or ReadStatus.TooLong)
+                                return CurrentSource(gesture) ? selected : new(ReadStatus.TargetGone);
                             else if (best is null && selected.Status == ReadStatus.NoSelection) best = selected;
                         }
                     }

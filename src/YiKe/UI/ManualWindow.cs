@@ -85,8 +85,13 @@ public sealed class ManualWindow : Window
         {
             if (result.SelectionLength > 0) return;
             int index = result.GetCharacterIndexFromPoint(e.GetPosition(result), false);
-            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(result.Text, @"[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*"))
-                if (index >= match.Index && index < match.Index + match.Length) { result.Select(match.Index, match.Length); break; }
+            foreach (System.Text.RegularExpressions.Match match in ResultTerms.Matches(result.Text,To))
+                if (index >= match.Index && index < match.Index + match.Length)
+                {
+                    var (start,length) = ResultTerms.Resolve(result.Text,match,dictionaries);
+                    result.Select(start,length);
+                    break;
+                }
         };
         Closed += (_,_) => card.DisposeSpeech(); SourceLookup();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

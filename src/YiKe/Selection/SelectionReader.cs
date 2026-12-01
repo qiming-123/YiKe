@@ -79,7 +79,7 @@ public sealed class SelectionReader : IDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(queryTimeout);
             try
             {
-                var exchange = current!.ExchangeAsync(JsonSerializer.Serialize(gesture), timeout.Token);
+                var exchange = current.ExchangeAsync(JsonSerializer.Serialize(gesture), timeout.Token);
                 _ = exchange.ContinueWith(task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 var line = await exchange.WaitAsync(timeout.Token).ConfigureAwait(false);
                 if (line is null) { ResetWorker(current); return new(ReadStatus.TargetGone); }
@@ -136,15 +136,15 @@ public static class UiaWorker
         { result = new(ReadStatus.Unsupported); }
         if (result.Status is ReadStatus.Success or ReadStatus.TooLong or ReadStatus.AccessDenied or ReadStatus.TargetGone or ReadStatus.NotTextSelection) return result;
         var office = WpsSelectionAdapter.TryRead(g);
-        if (office is not null) return IsCurrent(g) ? office : new(ReadStatus.TargetGone);
+        if (office is not null && office.Status is not (ReadStatus.NoSelection or ReadStatus.Unsupported))
+            return IsCurrent(g) ? office : new(ReadStatus.TargetGone);
         var legacy = LegacyTextReader.TryRead(g);
-        return IsCurrent(g) ? legacy ?? result : new(ReadStatus.TargetGone);
+        return IsCurrent(g) ? legacy ?? office ?? result : new(ReadStatus.TargetGone);
     }
     static bool IsCurrent(Gesture g) => Native.IsWindow(new IntPtr(g.Window)) && Native.ProcessId(new IntPtr(g.Window)) == g.ProcessId && Native.GetForegroundWindow().ToInt64() == g.Window;
     static SelectionReadResult ReadUia(Gesture g)
     {
         var hwnd = new IntPtr(g.Window);
-        if (!Native.IsWindow(hwnd) || Native.ProcessId(hwnd) != g.ProcessId || Native.GetForegroundWindow() != hwnd) return new(ReadStatus.TargetGone);
         var adapted = VsCodeSelectionAdapter.TryRead(g);
         if (adapted is not null)
             return Native.GetForegroundWindow() == hwnd && Native.ProcessId(hwnd) == g.ProcessId ? adapted : new(ReadStatus.TargetGone);
@@ -180,15 +180,12 @@ public static class UiaWorker
                 if (kind == ControlType.ScrollBar || kind == ControlType.TitleBar || kind == ControlType.Slider || kind == ControlType.Thumb) return new(ReadStatus.NotTextSelection);
             }
         }
-        var seeds = new List<AutomationElement>();
         var focus = AutomationElement.FocusedElement;
-        // The release point is often just outside the selected glyphs; keep the start point as a second bounded candidate.
-        seeds.Add(startElement);
-        seeds.Add(endElement);
-        if (focus is not null && Belongs(focus)) seeds.Add(focus);
+        var startPoint = new Point(g.StartX, g.StartY);
+        var endPoint = new Point(g.X, g.Y);
         bool supported = false;
         var visited = new HashSet<AutomationElement>();
-        foreach (var seed in seeds)
+        foreach (var seed in new[] { startElement, endElement, focus })
         {
             var e = seed;
             for (int depth = 0; e is not null && depth < 16; depth++, e = TreeWalker.RawViewWalker.GetParent(e))
@@ -204,7 +201,7 @@ public static class UiaWorker
                 var ranges = ((TextPattern)pattern).GetSelection();
                 if (ranges is null || ranges.Length == 0) continue;
                 if (ranges.Length > 32) return new(ReadStatus.Unsupported);
-                var parts = new List<string>(); bool nearGesture = false;
+                var parts = new List<string>(); bool nearStart = false, nearEnd = false;
                 foreach (var range in ranges)
                 {
                     if (range.CompareEndpoints(TextPatternRangeEndpoint.Start, range, TextPatternRangeEndpoint.End) == 0) continue;
@@ -215,12 +212,13 @@ public static class UiaWorker
                     foreach (var rect in rects)
                     {
                         var r = new Rect(rect.X - 12, rect.Y - 12, rect.Width + 24, rect.Height + 24);
-                        if (r.Contains(new Point(g.X, g.Y)) || r.Contains(new Point(g.StartX, g.StartY))) nearGesture = true;
+                        nearStart |= r.Contains(startPoint);
+                        nearEnd |= r.Contains(endPoint);
                     }
                     parts.Add(text);
                 }
                 string selection = string.Join("\n", parts);
-                if (!nearGesture || string.IsNullOrWhiteSpace(selection)) continue;
+                if (!nearStart || !nearEnd || parts.Count == 0) continue;
                 if (Native.GetForegroundWindow() != hwnd || Native.ProcessId(hwnd) != g.ProcessId) return new(ReadStatus.TargetGone);
                 return TextLimit.Allowed(selection) ? new(ReadStatus.Success, selection) : new(ReadStatus.TooLong);
             }

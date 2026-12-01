@@ -113,8 +113,9 @@ public sealed class PopupWindow : Window
         translation.Text = u.Text.Length == 0 ? u.Error is null ? "正在翻译所选文字…" : "暂时无法完成翻译" : u.Text;
         if (!u.Running && u.Error is null && u.Text.Length > 0)
         {
-            if (!alternatives.ShowTerm(submittedTerm,"auto",activePacks)) alternatives.ShowTerm(u.Text,options!.TargetLanguage,activePacks);
-            var matches = System.Text.RegularExpressions.Regex.Matches(u.Text, @"[A-Za-zÀ-ž]+(?:['’-][A-Za-zÀ-ž]+)*");
+            string target = options!.TargetLanguage;
+            if (!alternatives.ShowTerm(submittedTerm,"auto",activePacks)) alternatives.ShowTerm(u.Text,target,activePacks);
+            var matches = ResultTerms.Matches(u.Text,target);
             if (matches.Count > 0)
             {
                 translation.Inlines.Clear(); int end = 0;
@@ -125,8 +126,10 @@ public sealed class PopupWindow : Window
                     link.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text");
                     link.Click += (_,_) =>
                     {
-                        alternatives.ShowTerm(match.Value,options!.TargetLanguage,activePacks);
-                        error.Text = card.Lookup(match.Value,activePacks) ? "" : "词典未收录此词。";
+                        var (start,length) = ResultTerms.Resolve(u.Text,match,activePacks);
+                        string term = u.Text.Substring(start,length);
+                        alternatives.ShowTerm(term,target,activePacks);
+                        error.Text = card.Lookup(term,activePacks) ? "" : "词典未收录此词。";
                         card.OfferPhrases(u.Text,match.Index,activePacks);
                     };
                     translation.Inlines.Add(link); end = match.Index + match.Length;
